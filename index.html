@@ -130,6 +130,12 @@ input[type=search]{border-radius:12px;padding:11px 14px;margin-bottom:12px;backg
 .cuad{margin:-2px 0 10px;padding:6px 10px;gap:8px;border-width:2px;border-radius:8px;font-size:1.25rem;letter-spacing:.1em;box-shadow:none}
 .cuad .ci{font-size:1.35rem}
 .cuad small{font-size:.78rem}
+/* GATE PASS / solo visualización */
+.gpbar{margin:0 0 12px;padding:10px 12px;border-radius:10px;font:600 .95rem/1.3 var(--sans);border:1px solid}
+.gpbar.ver{background:var(--amber-soft);color:#6B4A00;border-color:#E6C766}
+.gpbar.ok{background:var(--green-soft);color:var(--green);border-color:#9FD3B1}
+.gpbar b{font-family:var(--cond);font-size:1.05rem;letter-spacing:.03em}
+.soloVer{margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--panel2);border:1px dashed var(--line);color:var(--muted);font-size:.88rem;text-align:center}
 </style>
 </head>
 <body>
@@ -171,7 +177,7 @@ const $=s=>document.querySelector(s);
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const norm=t=>String(t||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
 const hm=t=>t?new Date(t).toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit',timeZone:'America/Bogota'}):'';
-let cuadVista=null,me=null,F={},V=[],tab='recibo',canal=null,busy=false,pedido=null;
+let ROL=null,FX={},GP=[],cuadVista=null,me=null,F={},V=[],tab='recibo',canal=null,busy=false,pedido=null;
 /* TRASLAPE: los relevos (y el botón Cambio de turno) solo se muestran si el admin activó la PRUEBA de traslape
    o si estamos dentro de la ventana parametrizada (traslape_antes_min antes / traslape_despues_min después de la hora del cambio).
    Si no se pueden leer los parámetros o los turnos, NO se muestran (más seguro). */
@@ -218,7 +224,7 @@ async function iniciar(n=0){
     if(!p||!p.activo||!r||!r.activo){await sb.auth.signOut();pantalla('login');$('#le').textContent=!p?'Este usuario no tiene perfil en el sistema.':!p.activo?'Este usuario está desactivado.':'El rol de este usuario está desactivado.';return}
     if(r.acceso_pwa===false){await sb.auth.signOut();pantalla('login');$('#le').textContent='Tu rol no tiene acceso al PWA. Ingresa desde el HTML.';return}
     if(!(r.puede_chequeador||r.puede_admin)){await sb.auth.signOut();pantalla('login');$('#le').textContent='Este usuario no tiene acceso a esta aplicación.';return}
-    me=p;$('#who').textContent=p.nombre||p.usuario;
+    me=p;ROL=r;$('#who').textContent=p.nombre||p.usuario;
     if(p.debe_cambiar_clave){pantalla('clave');return}
     pantalla('app');await cargar();suscribir();msgIniciar();
   }catch(e){return reintentar(e.message)}
@@ -226,22 +232,62 @@ async function iniciar(n=0){
 async function cargar(){
   const [vs,fs]=await Promise.all([
     ok(sb.from('visitas').select('id,placa,dia,turno,operadores,bls,etapa_actual,pesaje,chequeador_id,chequeador_relevo_id,puerta_asignada,cuadrilla,visita_etapas(etapa_id,inicio,fin,puerta)').eq('estado','en_proceso').in('etapa_actual',Object.values(ET))),
-    ok(sb.from('funcionarios').select('id,nombre')),
-    cargarTraslape()]);
-  F={};(fs||[]).forEach(f=>F[f.id]=f.nombre);
+    cargarFuncionarios(),
+    cargarTraslape(),cargarGatePass()]);
+  F={};FX={};(fs||[]).forEach(f=>{F[f.id]=f.nombre;FX[f.id]=f});
   V=(vs||[]).map(v=>{const e={};(v.visita_etapas||[]).forEach(x=>e[x.etapa_id]=x);return {...v,e}});
   {const ahora=new Set(V.filter(v=>v.cuadrilla).map(v=>v.id));if(cuadVista){const nuevas=V.filter(v=>v.cuadrilla&&!cuadVista.has(v.id));if(nuevas.length){toast('🦺 CUADRILLA: '+nuevas.map(v=>v.placa).join(', '));try{navigator.vibrate&&navigator.vibrate([200,100,200])}catch(e){}}}cuadVista=ahora}
   render();
 }
+/* =================== GATE PASS ===================
+   En el HTML (Chequeadores › Horarios) se marca quién tiene GATE PASS en su turno (programacion.gate_pass).
+   Con GATE PASS (o rol Administrador): ve todos los vehículos y ejecuta las etapas.
+   Sin GATE PASS: SOLO VE los vehículos asignados a su nombre (como chequeador o relevo), sin botones.
+   El usuario del PWA se cruza con su chequeador por funcionarios.usuario_pwa; si no está, por cédula = usuario, o por nombre. */
+async function cargarFuncionarios(){
+  let r=await sb.from('funcionarios').select('id,nombre,cedula,usuario_pwa');
+  if(r.error&&/usuario_pwa/i.test(r.error.message||''))r=await sb.from('funcionarios').select('id,nombre,cedula');   // aún no se ejecutó gate_pass.sql
+  if(r.error)throw new Error(r.error.message);return r.data;
+}
+async function cargarGatePass(){
+  try{
+    const b=_bogota(),d=new Date(b.ymd+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-1);const ayer=d.toISOString().slice(0,10);
+    const [pr,tu]=await Promise.all([
+      sb.from('programacion').select('funcionario_id,fecha,turno_id,hora_inicio,hora_fin,gate_pass').in('fecha',[b.ymd,ayer]),
+      sb.from('turnos').select('id,hora_inicio,hora_fin')]);
+    if(pr.error){if(/gate_pass/i.test(pr.error.message||'')){GP=[];return}throw pr.error}
+    const T={};(tu.data||[]).forEach(t=>T[t.id]=t);
+    GP=(pr.data||[]).filter(x=>x.gate_pass).map(x=>{const t=T[x.turno_id]||{};return {fid:x.funcionario_id,hoy:x.fecha===b.ymd,ini:_tmin(x.hora_inicio||t.hora_inicio),fin:_tmin(x.hora_fin||t.hora_fin)}});
+  }catch(e){GP=[];console.warn('gate pass: no se pudo leer la programación',e)}
+}
+const _dig=x=>String(x||'').replace(/\D/g,'');
+function miFuncionario(){
+  if(!me)return null;const u=norm(me.usuario),ud=_dig(me.usuario),nn=norm(me.nombre),L=Object.values(FX);
+  let f=L.find(x=>x.usuario_pwa&&norm(x.usuario_pwa)===u);
+  if(!f&&ud.length>=5)f=L.find(x=>_dig(x.cedula||x.id)===ud);
+  if(!f&&nn)f=L.find(x=>norm(x.nombre)===nn);
+  return f?f.id:null;
+}
+/* el GATE PASS vale durante su turno, con el margen del traslape antes y después (también turnos que pasan la medianoche) */
+function gatePassVigente(fid){
+  if(!fid)return false;const m=_bogota().min,a=TR.antes||0,d=TR.despues||0;
+  return GP.some(g=>{if(g.fid!==fid)return false;
+    if(g.ini==null||g.fin==null)return g.hoy;   // sin horario: todo el día de hoy
+    const cruza=g.fin<=g.ini;
+    if(g.hoy)return cruza?m>=g.ini-a:(m>=g.ini-a&&m<=g.fin+d);
+    return cruza&&m<=g.fin+d;   // turno de ayer que sigue después de medianoche
+  });
+}
+function puedeEjecutar(){return !!(ROL&&ROL.puede_admin)||gatePassVigente(miFuncionario())}
 function pedir(){clearTimeout(pedido);pedido=setTimeout(()=>cargar().catch(()=>{}),400)}
 function suscribir(){
   if(canal)return;
-  canal=sb.channel('alist').on('postgres_changes',{event:'*',schema:'public',table:'visitas'},pedir).subscribe();
+  canal=sb.channel('alist').on('postgres_changes',{event:'*',schema:'public',table:'visitas'},pedir).on('postgres_changes',{event:'*',schema:'public',table:'programacion'},pedir).on('postgres_changes',{event:'*',schema:'public',table:'funcionarios'},pedir).subscribe();
   setInterval(()=>{if(!$('#app').hidden)pedir()},20000);
 }
 /* PESAJE: un vehículo que viene de pesaje ('pesando' o 'en_puerta') NO se recibe hasta que Seguridad le dé ingreso por puerta */
 const enPesaje=v=>(v.pesaje==='pesando'||v.pesaje==='en_puerta')&&v.etapa_actual===ET.ingate;   // solo registros antiguos: el pesaje nuevo se ingresa por el llamado normal
-function lista(t){return V.filter(v=>v.etapa_actual===ET[t]&&v.e[ET[t]]&&!enPesaje(v)).sort((a,b)=>String(a.e[ET[t]].inicio).localeCompare(String(b.e[ET[t]].inicio)))}
+function lista(t){const pe=puedeEjecutar(),yo=pe?null:miFuncionario();return V.filter(v=>v.etapa_actual===ET[t]&&v.e[ET[t]]&&!enPesaje(v)&&(pe||(yo&&(v.chequeador_id===yo||v.chequeador_relevo_id===yo)))).sort((a,b)=>String(a.e[ET[t]].inicio).localeCompare(String(b.e[ET[t]].inicio)))}
 function render(){
   const qn=norm($('#q').value);
   document.querySelectorAll('.tabs button').forEach(b=>{b.setAttribute('aria-selected',b.dataset.t===tab);const n=lista(b.dataset.t).length,x=b.querySelector('b');x.textContent=n;x.classList.toggle('pend',n>0)});
@@ -252,12 +298,16 @@ function render(){
   const cuad=v=>v.cuadrilla?`<div class="cuad" role="alert"><span class="ci" aria-hidden="true">🦺</span>CUADRILLA<small>Esta placa tiene servicio de cuadrilla</small></div>`:'';
   const cab=v=>{const pt=ptDe(v);return `${cuad(v)}<div class="l1">${v.turno?`<span class="tn">T${esc(v.turno)}</span>`:''}<span class="plate ${pt==='1'?'zb':'zp'}">${esc(v.placa)}</span><span class="ptl ${pt==='1'?'zb':'zp'}" title="Entró por ${pt==='1'?'la Puerta BSE':'la Puerta '+esc(pt)}">${esc(PTN[pt]||'P'+pt)}</span></div><div class="sub">${esc((v.operadores||[]).join(', '))}</div>${(v.bls||[]).length?`<div class="sub">BL: ${esc(v.bls.join(', '))}</div>`:''}`};
   const t=x=>`<b data-s="${esc(x)}">00:00:00</b>`;
+  const pe=puedeEjecutar(),yo=miFuncionario();
+  const gpTxt=pe?(ROL&&ROL.puede_admin&&!gatePassVigente(yo)?'':`<div class="gpbar ok">🎫 <b>GATE PASS</b> · puedes ejecutar las etapas de todos los vehículos.</div>`)
+    :`<div class="gpbar ver">👁 <b>SOLO VISUALIZACIÓN</b> · ${yo?'No tienes GATE PASS en este turno: ves solo los vehículos asignados a tu nombre y no puedes ejecutar etapas.':'Tu usuario no está vinculado a ningún chequeador (en el HTML: Chequeadores › Editar funcionario › Usuario del PWA). No puedes ejecutar etapas.'}</div>`;
+  const ver='<div class="soloVer">Solo visualización · sin GATE PASS</div>';
   let h='';
-  if(tab==='recibo')h=l.map(v=>`<div class="card ${ptDe(v)==='1'?'zb':'zp'}${v.cuadrilla?' hascuad':''}">${cab(v)}<div class="sub">En Ingreso al sistema ${t(v.e.ingate.inicio)}</div><button class="btn" data-a="recibo" data-id="${v.id}">Recibo</button></div>`).join('');
+  if(tab==='recibo')h=l.map(v=>`<div class="card ${ptDe(v)==='1'?'zb':'zp'}${v.cuadrilla?' hascuad':''}">${cab(v)}<div class="sub">En Ingreso al sistema ${t(v.e.ingate.inicio)}</div>${pe?`<button class="btn" data-a="recibo" data-id="${v.id}">Recibo</button>`:ver}</div>`).join('');
   else if(tab==='entrega')h=l.map(v=>{const n=v.chequeador_id&&F[v.chequeador_id];
-    return `<div class="card ${ptDe(v)==='1'?'zb':'zp'}${v.cuadrilla?' hascuad':''}">${cab(v)}${n?`<div class="sub ok">👷 ${esc(n)}, buscando mercancía</div>`:`<div class="sub wait">⏳ Esperando chequeador, fila #${sin.indexOf(v)+1}</div>`}${traslapeVisible(v)?`<div class="sub ok">🔁 Relevo: ${esc(F[v.chequeador_relevo_id]||'')}</div>`:''}<div class="sub">Recibido ${hm(v.e.alistamiento.inicio)} · alistamiento ${t(v.e.alistamiento.inicio)}</div><button class="btn g" data-a="entrega" data-id="${v.id}" ${n?'':'disabled'}>Entrega</button>${traslapeVisible(v)?`<button class="btn o" data-a="cambio" data-id="${v.id}">🔁 Cambio de turno</button>`:''}</div>`}).join('');
-  else h=l.map(v=>`<div class="card ${ptDe(v)==='1'?'zb':'zp'}${v.cuadrilla?' hascuad':''}">${cab(v)}${v.chequeador_id&&F[v.chequeador_id]?`<div class="sub">Entregó: ${esc(F[v.chequeador_id])}</div>`:''}<div class="sub">En Entrega operador ${t(v.e.entrega_operador.inicio)}</div><button class="btn" data-a="salida" data-id="${v.id}">Salida</button></div>`).join('');
-  $('#list').innerHTML=h||`<div class="empty">${qn&&all.length?'Ninguna placa coincide.':{recibo:'No hay vehículos por recibir.',entrega:'No hay placas en alistamiento.',salida:'No hay placas en Entrega operador.'}[tab]}</div>`;
+    return `<div class="card ${ptDe(v)==='1'?'zb':'zp'}${v.cuadrilla?' hascuad':''}">${cab(v)}${n?`<div class="sub ok">👷 ${esc(n)}, buscando mercancía</div>`:`<div class="sub wait">⏳ Esperando chequeador, fila #${sin.indexOf(v)+1}</div>`}${traslapeVisible(v)?`<div class="sub ok">🔁 Relevo: ${esc(F[v.chequeador_relevo_id]||'')}</div>`:''}<div class="sub">Recibido ${hm(v.e.alistamiento.inicio)} · alistamiento ${t(v.e.alistamiento.inicio)}</div>${pe?`<button class="btn g" data-a="entrega" data-id="${v.id}" ${n?'':'disabled'}>Entrega</button>${traslapeVisible(v)?`<button class="btn o" data-a="cambio" data-id="${v.id}">🔁 Cambio de turno</button>`:''}`:ver}</div>`}).join('');
+  else h=l.map(v=>`<div class="card ${ptDe(v)==='1'?'zb':'zp'}${v.cuadrilla?' hascuad':''}">${cab(v)}${v.chequeador_id&&F[v.chequeador_id]?`<div class="sub">Entregó: ${esc(F[v.chequeador_id])}</div>`:''}<div class="sub">En Entrega operador ${t(v.e.entrega_operador.inicio)}</div>${pe?`<button class="btn" data-a="salida" data-id="${v.id}">Salida</button>`:ver}</div>`).join('');
+  $('#list').innerHTML=gpTxt+(h||`<div class="empty">${qn&&all.length?'Ninguna placa coincide.':pe?{recibo:'No hay vehículos por recibir.',entrega:'No hay placas en alistamiento.',salida:'No hay placas en Entrega operador.'}[tab]:'No tienes vehículos asignados en esta etapa.'}</div>`);
   tick();
 }
 function tick(){const n=Date.now();document.querySelectorAll('[data-s]').forEach(b=>{const s=Math.max(0,Math.floor((n-new Date(b.dataset.s))/1000));b.textContent=[Math.floor(s/3600),Math.floor(s/60)%60,s%60].map(x=>String(x).padStart(2,'0')).join(':')})}
@@ -266,7 +316,9 @@ setInterval(()=>{if(!$('#app').hidden&&V.length)render()},30000);   // el relevo
 /* un solo reloj mueve el parpadeo de los contadores con placas pendientes (igual que la PWA de Seguridad) */
 setInterval(()=>document.body.classList.toggle('fase'),400);
 async function accion(a,id){
-  const v=V.find(x=>x.id===id);if(!v||busy)return;busy=true;
+  const v=V.find(x=>x.id===id);if(!v||busy)return;
+  if(!puedeEjecutar()){toast('Solo visualización: necesitas GATE PASS en tu turno para ejecutar etapas.',true);render();return}
+  busy=true;
   try{
     if(a==='recibo'){
       const antes=lista('recibo').filter(x=>x.id!==id&&String(x.e.ingate.inicio)<String(v.e.ingate.inicio)).map(x=>x.placa);
