@@ -300,7 +300,7 @@ function render(){
   const t=x=>`<b data-s="${esc(x)}">00:00:00</b>`;
   const pe=puedeEjecutar(),yo=miFuncionario();
   const gpTxt=pe?(ROL&&ROL.puede_admin&&!gatePassVigente(yo)?'':`<div class="gpbar ok">🎫 <b>GATE PASS</b> · puedes ejecutar las etapas de todos los vehículos.</div>`)
-    :`<div class="gpbar ver">👁 <b>SOLO VISUALIZACIÓN</b> · ${yo?'No tienes GATE PASS en este turno: ves solo los vehículos asignados a tu nombre y no puedes ejecutar etapas.':'Tu usuario no está vinculado a ningún chequeador (en el HTML: Chequeadores › Editar funcionario › Usuario del PWA). No puedes ejecutar etapas.'}</div>`;
+    :'';   // sin GATE PASS (o sin usuario vinculado): sin aviso; solo ve sus vehículos asignados, o nada
   const ver='<div class="soloVer">Solo visualización · sin GATE PASS</div>';
   let h='';
   if(tab==='recibo')h=l.map(v=>`<div class="card ${ptDe(v)==='1'?'zb':'zp'}${v.cuadrilla?' hascuad':''}">${cab(v)}<div class="sub">En Ingreso al sistema ${t(v.e.ingate.inicio)}</div>${pe?`<button class="btn" data-a="recibo" data-id="${v.id}">Recibo</button>`:ver}</div>`).join('');
