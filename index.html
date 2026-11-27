@@ -301,7 +301,7 @@ function render(){
   const pe=puedeEjecutar(),yo=miFuncionario();
   const gpTxt=pe?(ROL&&ROL.puede_admin&&!gatePassVigente(yo)?'':`<div class="gpbar ok">🎫 <b>GATE PASS</b> · puedes ejecutar las etapas de todos los vehículos.</div>`)
     :'';   // sin GATE PASS (o sin usuario vinculado): sin aviso; solo ve sus vehículos asignados, o nada
-  const ver='<div class="soloVer">Solo visualización · sin GATE PASS</div>';
+  const ver='';   // sin GATE PASS: la tarjeta se ve sin botones y sin aviso
   let h='';
   if(tab==='recibo')h=l.map(v=>`<div class="card ${ptDe(v)==='1'?'zb':'zp'}${v.cuadrilla?' hascuad':''}">${cab(v)}<div class="sub">En Ingreso al sistema ${t(v.e.ingate.inicio)}</div>${pe?`<button class="btn" data-a="recibo" data-id="${v.id}">Recibo</button>`:ver}</div>`).join('');
   else if(tab==='entrega')h=l.map(v=>{const n=v.chequeador_id&&F[v.chequeador_id];
